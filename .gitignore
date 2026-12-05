@@ -7,6 +7,7 @@ __pycache__/
 env/
 venv/
 ENV/
+.venv/
 *.egg-info/
 dist/
 build/
@@ -24,3 +25,18 @@ Thumbs.db
 # Project specific
 backend/settings.json
 backend/*.log
+
+# Sensitive: cookies / accounts (never commit)
+backend/you.txt
+backend/cookies_*.txt
+*cookies*.txt
+*.cookie
+*.cookies
+.env
+.env.*
+
+# Local tool / test artifacts
+.wechat-agent/
+scratch/
+*.part
+test_best_download.*

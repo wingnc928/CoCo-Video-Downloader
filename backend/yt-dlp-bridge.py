@@ -34,7 +34,8 @@ def load_settings():
     return {
         "download_dir": str(Path.home() / "Downloads"),
         "format": "best",
-        "port": 18080
+        "port": 18080,
+        "proxy": ""
     }
 
 
@@ -53,6 +54,8 @@ def find_ytdlp():
     local_candidates = [
         Path(__file__).parent / "yt-dlp.exe",
         Path(__file__).parent / "yt-dlp",
+        Path(sys.executable).parent / "yt-dlp.exe",
+        Path(sys.executable).parent / "yt-dlp",
     ]
     for c in local_candidates:
         if c.exists():
@@ -91,7 +94,7 @@ def build_cmd(url, fmt, save_dir, custom_title="", job_id=""):
             cookies_file = job_cookies
 
     # ============================================================
-    # 【核心升级】在命令初始化时，硬编码追加 1000+ 网站高兼容容错参数
+    # 【核心升级】在命令初始化时，硬编码追加 1000+ 网站高兼容容错与分片重试参数
     # ============================================================
     cmd = [
         exe, url, 
@@ -101,9 +104,16 @@ def build_cmd(url, fmt, save_dir, custom_title="", job_id=""):
         "--no-playlist",
         "--no-check-certificates",     # 1. 忽略所有小众、第三方 CDN 证书过期报错
         "--ignore-errors",             # 2. 遇到部分非标准分片失败时，强行跳过继续下载，绝不报死
-        "--socket-timeout", "20",      # 3. 设置 20 秒网络连接超时，防止面对顽固流时无限挂起线程
-        "--retries", "5"               # 4. 遇到网络波动自动重试 5 次
+        "--socket-timeout", "30",      # 3. 设置 30 秒网络连接超时
+        "--retries", "10",             # 4. 遇到网络波动自动重试 10 次
+        "--fragment-retries", "10",    # 5. 分片重试 10 次，防止 YouTube 等平台中途网络丢包
+        "--retry-sleep", "fragment:5"
     ]
+
+    proxy = SETTINGS.get("proxy", "").strip()
+    if proxy:
+        cmd.extend(["--proxy", proxy])
+        print(f"[INFO] Using proxy: {proxy}")
 
     if plugins_dir.exists():
         cmd.extend(["--plugin-dirs", str(plugins_dir)])
@@ -111,18 +121,31 @@ def build_cmd(url, fmt, save_dir, custom_title="", job_id=""):
             if sub.is_dir() and (sub / "yt_dlp_plugins").exists():
                 cmd.extend(["--plugin-dirs", str(sub)])
 
-    # 强行注入主流 Chrome 浏览器的请求头与动态来源页（Referer），防止被识别为无头脚本
+    # 强化请求头与动态来源页（Referer），防止被识别为无头脚本
     cmd.extend([
-        "--user-agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+        "--user-agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
         "--referer", url
     ])
 
-    # 增加多线程分片下载参数，应对直链媒体
-    cmd.extend(["--concurrent-fragments", "5"])
+    if "tiktok.com" in url:
+        cmd.extend([
+            "--referer", "https://www.tiktok.com/",
+            "--impersonate", "chrome"
+        ])
+
+    # 针对 YouTube/DASH 禁用多线程并发分片，避免触发 YouTube CDN 的 901/403 断流报错
+    if "youtube.com" not in url and "youtu.be" not in url:
+        cmd.extend(["--concurrent-fragments", "3"])
     
+    # FFmpeg 探测：优先使用 backend/ffmpeg.exe，若无则探查系统 PATH 中的 ffmpeg
     ffmpeg_exe = current_dir / "ffmpeg.exe"
     if ffmpeg_exe.exists():
         cmd.extend(["--ffmpeg-location", str(ffmpeg_exe)])
+    elif shutil.which("ffmpeg"):
+        cmd.extend(["--ffmpeg-location", shutil.which("ffmpeg")])
+
+    # 强制合成输出格式为 mp4（确保音视频下载完成后自动调用 ffmpeg 合成为单一 mp4 文件）
+    cmd.extend(["--merge-output-format", "mp4"])
 
 # ============================================================
     # 【智能分流防锁防死防连累策略】
@@ -132,34 +155,64 @@ def build_cmd(url, fmt, save_dir, custom_title="", job_id=""):
         # 针对腾讯视频，这里使用官方针对 Windows 独占锁的钥匙扩展包 brave:+passwd
         cmd.extend(["--cookies-from-browser", "brave:+passwd"])
     
-    # 2. 对于B站、YouTube、抖音、头条等原本就不需要死磕物理数据库的站点：
+    # 2. 对于B站、YouTube、抖音、TikTok、头条等原本就不需要死磕物理数据库的站点：
     # 恢复原有的纯净文本传递逻辑即可，彻底免除“Could not copy”由于浏览器没关导致的连带死锁！
     elif cookies_file.exists():
         cmd.extend(["--cookies", str(cookies_file)])
     
-    if "youtube.com" in url or "youtu.be" in url:
+    if "youtube.com" in url or "youtu.be" in url or "tiktok.com" in url:
         deno_exe = current_dir / "deno.exe"
+        if not deno_exe.exists():
+            deno_in_path = shutil.which("deno") or shutil.which("deno.exe")
+            if deno_in_path:
+                deno_exe = Path(deno_in_path)
         if deno_exe.exists():
             cmd.extend(["--js-runtimes", f"deno:{str(deno_exe)}"])
             cmd.extend(["--remote-components", "ejs:github"])
 
-    if fmt == "1080p":
-        cmd.extend(["-f", "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/best[height<=1080]/best"])
-    elif fmt == "720p":
-        cmd.extend(["-f", "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[height<=720]/best"])
+    if fmt == "720p":
+        cmd.extend(["-f", "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=720]+bestaudio/best[height<=720]/best"])
+    elif fmt == "4k" or fmt == "2160p":
+        cmd.extend(["-f", "bestvideo+bestaudio/best"])
     elif fmt == "mp3":
         cmd.extend(["-x", "--audio-format", "mp3", "--audio-quality", "0"])
     else:
-        cmd.extend(["-f", "bestvideo+bestaudio/best"])
+        # 默认与 Best Quality 策略：优先 1080p 高清流，兼具画质与超高稳定性（彻底避免 YouTube CDN 对 4K 2160p 极速大文件发 500 断流）
+        cmd.extend(["-f", "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best[height<=1080]/bestvideo+bestaudio/best"])
 
     # 强制接管 yt-dlp 的底层物理文件命名！剥夺它抓取乱码的权力
-#  修改后的新代码（完美融入唯一指纹：自定义标题 + 平台原生ID）
-    if custom_title and custom_title != "-":
+    def is_invalid_title(t):
+        if not t or t == "-":
+            return True
+        t_clean = t.strip()
+        # 过滤纯数字、时长 (0:15)、点赞/播放数 (如 126.8K, 10K, 425K, 183.5K, 1.2M, 15万, ♡ 126.8K)
+        if re.match(r'^[\s♡♥❤likes]*\d+(\.\d+)?[KMBkmb万次]?$', t_clean, re.I):
+            return True
+        if re.match(r'^\d+(\.\d+)?[KMBkmb万次]?$', t_clean, re.I):
+            return True
+        if re.match(r'^\d{1,2}:\d{2}(:\d{2})?$', t_clean):
+            return True
+        if re.match(r'^\d+$', t_clean):
+            return True
+        if re.match(r'^\d{1,2}[hdmy]$', t_clean, re.I):
+            return True
+        if re.search(r'\(\d+\+?\)\s*Facebook', t_clean, re.I) or t_clean in ["Facebook", "Reels", "Watch"]:
+            return True
+        if re.match(r'^\d{1,2}\s*(分钟|小时|天|周|月|年|mins?|hours?|days?|w|y)\s*(前|ago)?$', t_clean, re.I):
+            return True
+        if re.match(r'^\d{1,2}[天日hmdyw年]$', t_clean, re.I):
+            return True
+        if t_clean.endswith(" / X") or t_clean.endswith(" / Twitter") or t_clean in ["Home", "Explore", "Notifications", "X", "Twitter", "Home / X", "Explore / X", "Instagram", "Instagram Reel", "Instagram Reels", "Twitch", "Twitch.tv", "Twitch Live"]:
+            return True
+        if t_clean.startswith("TikTok视频_") or t_clean.startswith("快手作品_") or t_clean.startswith("视频作品_") or t_clean.startswith("推荐视频_") or t_clean.startswith("Twitter_") or t_clean.startswith("Facebook_Video_") or t_clean.startswith("Facebook视频") or t_clean.startswith("Instagram_") or t_clean.startswith("Twitch_"):
+            return True
+        return False
+
+    if custom_title and not is_invalid_title(custom_title):
         safe_title = re.sub(r'[\\/*?:"<>|]', "", custom_title).strip()
-        # 限制标题长度以防 Windows 发生 MAX_PATH 路径超长错误
         safe_title = safe_title[:80].strip()
         if not safe_title:
-            safe_title = "下载视频"
+            safe_title = "%(title)s"
     else:
         safe_title = "%(title)s"
         
@@ -335,12 +388,38 @@ def start_download():
     data = request.json or {}
     url = data.get("url", "").strip()
     
-    # 【日常经验处理】抖音弹窗链接清洗：提取 modal_id 并重组为标准视频链接
+    # Instagram 链接清洗：规范化 /reels/, /reel/, /p/, /tv/ 为标准链接
+    if "instagram.com" in url:
+        match = re.search(r'instagram\.com/(?:reel|reels|p|tv|share/r|share/p)/([a-zA-Z0-9_-]+)', url)
+        if match:
+            url = f"https://www.instagram.com/reel/{match.group(1)}/"
+            print(f"[INFO] Cleaned Instagram URL to: {url}")
+            
+    # Twitter / X 链接清洗：去除 /analytics, /photo/1, /video/1 等后缀，还原为干净的标准推文 URL
+    if "twitter.com" in url or "x.com" in url:
+        match = re.search(r'(?:twitter\.com|x\.com)/([a-zA-Z0-9_]+)/status/(\d+)', url)
+        if match:
+            url = f"https://x.com/{match.group(1)}/status/{match.group(2)}"
+            print(f"[INFO] Cleaned Twitter/X URL to: {url}")
     if "douyin.com" in url and "modal_id=" in url:
         match = re.search(r'modal_id=(\d+)', url)
         if match:
             url = f"https://www.douyin.com/video/{match.group(1)}"
             print(f"[INFO] Cleaned Douyin URL to: {url}")
+
+    # TikTok 链接清洗与检测：防止直接对主页/Feed 发起无法下载的请求
+    if "tiktok.com" in url:
+        if "modal_id=" in url:
+            match = re.search(r'modal_id=(\d+)', url)
+            if match:
+                user_match = re.search(r'(@[a-zA-Z0-9_\.]+)', url)
+                user_str = user_match.group(1) if user_match else "@user"
+                url = f"https://www.tiktok.com/{user_str}/video/{match.group(1)}"
+                print(f"[INFO] Cleaned TikTok URL to: {url}")
+        
+        # 如果是 TikTok 主页/语言入口/Feed 页，且不含具体视频 ID，拒绝非法任务
+        if not re.search(r'/(?:video|v|photo)/|\d{18,22}', url) and not any(k in url for k in ["vt.tiktok.com", "vm.tiktok.com", "/t/"]):
+            return jsonify({"error": "Unsupported TikTok URL: Please click into a specific video post."}), 400
 
     fmt = data.get("format", SETTINGS.get("format", "best"))
     save_dir = data.get("save_dir", SETTINGS.get("download_dir", str(Path.home() / "Downloads")))
@@ -452,11 +531,41 @@ def job_action():
     action = data.get("action")
     
     job = DOWNLOADS.get(job_id)
-    if not job or not job.get("pid"):
-        return jsonify({"error": "Job or PID not found"}), 404
-        
+    if not job:
+        return jsonify({"error": "Job not found"}), 404
+
+    # 1. 针对失败/已取消/已完成任务的重试逻辑
+    if action == "retry":
+        url = job.get("url", "").strip()
+        if not url:
+            return jsonify({"error": "Job has no URL"}), 400
+
+        fmt = SETTINGS.get("format", "best")
+        save_dir = SETTINGS.get("download_dir", str(Path.home() / "Downloads"))
+        custom_title = job.get("title", "")
+        if custom_title == "-":
+            custom_title = ""
+
+        # 重置任务状态
+        job["status"] = "Starting"
+        job["progress"] = 0.0
+        job["error"] = None
+        job["speed"] = "-"
+        job["eta"] = "-"
+        job["started"] = datetime.now().isoformat()
+
+        t = threading.Thread(target=download_worker, args=(job_id, url, fmt, save_dir, custom_title), daemon=True)
+        t.start()
+        print(f"[INFO] Retrying job {job_id} for URL: {url}")
+        return jsonify({"status": "success", "job_status": "Starting"})
+
+    # 2. 针对运行中任务的 pause / resume / cancel 控制
+    pid = job.get("pid")
+    if not pid:
+        return jsonify({"error": "PID not found for active job"}), 404
+
     try:
-        p = psutil.Process(job["pid"])
+        p = psutil.Process(pid)
         if action == "pause":
             p.suspend()
             job["status"] = "Paused"

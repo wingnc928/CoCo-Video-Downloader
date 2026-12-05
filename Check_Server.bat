@@ -24,34 +24,46 @@ echo [FAIL] Server is NOT responding.
 echo.
 
 echo [2] Checking Python...
-python --version >nul 2>&1
-if %errorlevel% equ 0 (
-    for /f "tokens=*" %%a in ('python --version') do echo [OK] %%a
+set "VENV_PYTHON=%~dp0.venv\Scripts\python.exe"
+if exist "%VENV_PYTHON%" (
+    set "PY_CMD=%VENV_PYTHON%"
+    echo [OK] Found virtual environment: .venv
 ) else (
-    echo [FAIL] Python not found in PATH.
+    set "PY_CMD=python"
+)
+
+"%PY_CMD%" --version >nul 2>&1
+if %errorlevel% equ 0 (
+    for /f "tokens=*" %%a in ('"%PY_CMD%" --version') do echo [OK] %%a
+) else (
+    echo [FAIL] Python not found in PATH or .venv.
     echo        Reinstall Python and check "Add to PATH".
     goto :end
 )
 
 echo.
 echo [3] Checking Flask...
-python -c "import flask" 2>nul
+"%PY_CMD%" -c "import flask" 2>nul
 if %errorlevel% equ 0 (
     echo [OK] Flask is installed.
 ) else (
     echo [FAIL] Flask is NOT installed.
-    echo        Run: python -m pip install flask flask-cors
+    echo        Run Start_Server.bat to initialize environment and dependencies.
     echo.
     goto :end
 )
 
 echo.
 echo [4] Checking yt-dlp...
-yt-dlp --version >nul 2>&1
-if %errorlevel% equ 0 (
-    for /f "tokens=*" %%a in ('yt-dlp --version') do echo [OK] yt-dlp version %%a
+if exist "%~dp0backend\yt-dlp.exe" (
+    echo [OK] Found local backend\yt-dlp.exe
 ) else (
-    echo [WARN] yt-dlp not in PATH. Make sure yt-dlp.exe is in Downloads.
+    "%PY_CMD%" -c "import yt_dlp" 2>nul
+    if %errorlevel% equ 0 (
+        echo [OK] Found yt-dlp python package.
+    ) else (
+        echo [WARN] yt-dlp not found. Run Start_Server.bat or Init_Setup.bat.
+    )
 )
 
 echo.

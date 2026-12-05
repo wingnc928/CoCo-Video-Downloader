@@ -3,6 +3,7 @@ const SERVER = 'http://127.0.0.1:18080';
 document.addEventListener('DOMContentLoaded', async () => {
   const dirInput = document.getElementById('download-dir');
   const formatSel = document.getElementById('default-format');
+  const proxyInput = document.getElementById('proxy-url');
   const saveBtn = document.getElementById('save-btn');
   const savedMsg = document.getElementById('saved-msg');
   const browseBtn = document.getElementById('browse-btn');
@@ -13,6 +14,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       const settings = await resp.json();
       dirInput.value = settings.download_dir || '';
       formatSel.value = settings.format || 'best';
+      if (proxyInput) proxyInput.value = settings.proxy || '';
     }
   } catch (e) {
     console.error('Could not load settings from server', e);
@@ -49,7 +51,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({
           download_dir: dirInput.value,
-          format: formatSel.value
+          format: formatSel.value,
+          proxy: proxyInput ? proxyInput.value.trim() : ''
         })
       });
 

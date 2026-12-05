@@ -135,6 +135,13 @@
     <div class="note">This format will be pre-selected every time you open the extension popup.</div>
   </div>
 
+  <div class="section">
+    <div class="section-title">Network Proxy (网络代理)</div>
+    <label for="proxy-url">Proxy Server (e.g. TikTok / YouTube Access)</label>
+    <input type="text" id="proxy-url" placeholder="http://127.0.0.1:7890 或 socks5://127.0.0.1:10808">
+    <div class="note">If TikTok or YouTube videos fail to download, enter your local VPN/Proxy port here (e.g. Clash, V2Ray, ShadowSocks). Leave blank for direct connection.</div>
+  </div>
+
   <div style="display:flex; align-items:center;">
     <button id="save-btn">Save Settings</button>
     <span class="saved" id="saved-msg">&#10003; Saved!</span>

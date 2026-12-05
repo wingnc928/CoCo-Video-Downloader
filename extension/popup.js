@@ -91,20 +91,31 @@ document.addEventListener('DOMContentLoaded', async () => {
     return;
   }
 
-  // 1.6 抖音精选/推荐大厅流拦截提示
-  let isDouyinFeed = false;
+  // 1.6 抖音/TikTok 推荐/首页 Feed 流拦截检测
+  let isFeedPage = false;
   try {
     const urlObj = new URL(currentUrl);
-    isDouyinFeed = urlObj.hostname.includes("douyin.com") && (
+    const isDouyinFeed = urlObj.hostname.includes("douyin.com") && (
       (urlObj.pathname.includes("/jingxuan") && !urlObj.searchParams.has("modal_id")) ||
       urlObj.searchParams.has("recommend") ||
       urlObj.pathname === "/"
     ) && !urlObj.pathname.includes("/video/") && !urlObj.pathname.includes("/note/");
+
+    const isTikTokFeed = urlObj.hostname.includes("tiktok.com") && (
+      urlObj.pathname === "/" ||
+      urlObj.pathname.startsWith("/zh-Hans") ||
+      urlObj.pathname.startsWith("/en") ||
+      urlObj.pathname.startsWith("/foryou") ||
+      urlObj.pathname.startsWith("/following") ||
+      urlObj.pathname.startsWith("/explore")
+    ) && !urlObj.pathname.includes("/video/") && !urlObj.pathname.includes("/v/") && !urlObj.pathname.includes("/photo/") && !urlObj.searchParams.has("modal_id");
+
+    isFeedPage = isDouyinFeed || isTikTokFeed;
   } catch (e) {
-    isDouyinFeed = false;
+    isFeedPage = false;
   }
 
-  if (isDouyinFeed) {
+  if (isFeedPage) {
     urlEl.style.display = 'block';
     urlEl.style.maxHeight = '180px';
     urlEl.style.border = '2px solid #ffa502';
@@ -116,16 +127,15 @@ document.addEventListener('DOMContentLoaded', async () => {
     btn.disabled = true;
     btn.style.background = '#333';
     btn.style.color = '#777';
-    btn.textContent = `等待切换到视频详情页...`;
+    btn.textContent = `等待选中或进入视频详情页...`;
 
     urlEl.innerHTML = `
-      <span style="color: #ffa502; font-weight: bold; font-size: 13px;">⚠️ 提示：当前处于推荐/精选流</span><br>
-      <span style="color: #e0e0e0; font-size: 11px; display: block; margin-top: 4px; line-height: 1.4;">当前页面无法直接下载。请在想要下载的视频卡片上<strong style="color: #409eff;">右键点击“进入详情页”</strong>（或在右下角进入详情页），即可在该视频详情页下载。</span>
+      <span style="color: #ffa502; font-weight: bold; font-size: 13px;">⚠️ 提示：当前处于推荐/首页 Feed 流</span><br>
+      <span style="color: #e0e0e0; font-size: 11px; display: block; margin-top: 4px; line-height: 1.4;">无法直接下载 Feed 首页地址。请点击进入具体视频作品或点击播放弹窗，或在下方列表中勾选视频下载。</span>
       <div style="margin-top: 6px; padding: 5px 8px; background: rgba(255, 71, 87, 0.15); border: 1px dashed #ff4757; border-radius: 4px;">
-        <span style="color: #ff4757; font-weight: bold; font-size: 12px; display: block;">🚫 重点提醒：直播不支持下载！</span>
+        <span style="color: #ff4757; font-weight: bold; font-size: 12px; display: block;">🚫 重点提醒：直播流不支持下载！</span>
       </div>
     `;
-    return;
   }
 
   // 2. 服务器健康检查
@@ -361,6 +371,19 @@ document.addEventListener('DOMContentLoaded', async () => {
             
             actionsContainer.appendChild(resumeBtn);
             actionsContainer.appendChild(cancelBtn);
+        } else if (job.status === 'Error' || job.status === 'Cancelled') {
+            const retryBtn = document.createElement('button');
+            retryBtn.textContent = '🔄 重试';
+            retryBtn.style.cssText = 'padding: 3px 10px; cursor: pointer; background: #ff4757; color: white; border: none; border-radius: 4px; font-size: 11px; font-weight: bold; transition: background 0.2s;';
+            retryBtn.onmouseover = () => { retryBtn.style.background = '#e03e4d'; };
+            retryBtn.onmouseout = () => { retryBtn.style.background = '#ff4757'; };
+            retryBtn.onclick = () => {
+              retryBtn.disabled = true;
+              retryBtn.textContent = '🔄 发起中...';
+              handleJobAction(id, 'retry');
+            };
+            
+            actionsContainer.appendChild(retryBtn);
         }
       });
     } catch (e) {
@@ -395,9 +418,23 @@ document.addEventListener('DOMContentLoaded', async () => {
     } else {
       let processedUrl = currentUrl;
       const douyinModal = currentUrl.match(/modal_id=(\d+)/);
-      if (douyinModal) {
+      const tiktokModal = currentUrl.match(/modal_id=(\d+)/);
+
+      if (currentUrl.includes('douyin.com') && douyinModal) {
         processedUrl = `https://www.douyin.com/video/${douyinModal[1]}`;
+      } else if (currentUrl.includes('tiktok.com') && tiktokModal) {
+        const userMatch = currentUrl.match(/(@[a-zA-Z0-9_\.]+)/);
+        const userStr = userMatch ? userMatch[1] : "@user";
+        processedUrl = `https://www.tiktok.com/${userStr}/video/${tiktokModal[1]}`;
       }
+
+      // 防止误将全局首页/Feed 流直接当成单条视频下载
+      if (currentUrl.includes('tiktok.com') && !processedUrl.includes('/video/') && !processedUrl.includes('/v/') && !processedUrl.includes('/photo/')) {
+        status.textContent = '无法下载首页！请在下方列表勾选或点击视频详情。';
+        status.style.color = '#ffa502';
+        return;
+      }
+
       urlsToDownload.push(processedUrl);
     }
 
